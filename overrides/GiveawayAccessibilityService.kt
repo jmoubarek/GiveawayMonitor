@@ -6,14 +6,14 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Path
-import [invalid URL].Rect
+import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
-import [invalid URL].text.TextRecognition
+import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import java.util.Locale
 import kotlin.math.max
@@ -99,7 +99,7 @@ class GiveawayAccessibilityService : AccessibilityService() {
         MonitorState.lastGiveawaySeenMs = System.currentTimeMillis()
         MonitorState.addLog("Started monitoring")
         handler.removeCallbacks(scanRunnable)
-        [invalid URL](scanRunnable)
+        handler.post(scanRunnable)
     }
 
     fun stopMonitoring() {
