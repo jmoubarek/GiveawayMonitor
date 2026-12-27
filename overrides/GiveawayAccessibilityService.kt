@@ -159,7 +159,6 @@ class GiveawayAccessibilityService : AccessibilityService() {
             .addOnSuccessListener { visionText ->
                 val match = findGiveawayMatch(visionText)
                 if (match == null) {
-                    // No "giveaway" box in upper-right -> still check upper-middle for "enter the giveaway".
                     if (!cropped.isRecycled && cropped !== fullBitmap) cropped.recycle()
                     scanUpperMiddleForEnterPhrase(fullBitmap, requirePhrase = true)
                     return@addOnSuccessListener
@@ -167,7 +166,6 @@ class GiveawayAccessibilityService : AccessibilityService() {
 
                 val (matchedText, box) = match
 
-                // Check that the text sits inside a shaded box (dark/gray semi-transparent card).
                 if (!isShadedArea(cropped, box)) {
                     if (!cropped.isRecycled && cropped !== fullBitmap) cropped.recycle()
                     scanUpperMiddleForEnterPhrase(fullBitmap, requirePhrase = true)
@@ -177,10 +175,6 @@ class GiveawayAccessibilityService : AccessibilityService() {
                 // Giveaway IS present on screen: reset the 10-minute inactivity timer.
                 MonitorState.lastGiveawaySeenMs = System.currentTimeMillis()
 
-                // Check for a checkmark inside/next to the shaded Giveaway box:
-                // 1) White V-shaped checkmark below-left of "Giveaway" (matching Whatnot badge)
-                // 2) OCR checkmark character nearby
-                // 3) Green badge checkmark fallback
                 val hasCheckmark = hasCheckmarkText(matchedText, visionText, box) ||
                     hasWhiteCheckmarkInBox(cropped, box) ||
                     hasGreenCheckmarkNextToBox(cropped, box)
@@ -188,15 +182,13 @@ class GiveawayAccessibilityService : AccessibilityService() {
                 if (hasCheckmark) {
                     MonitorState.addLog("Giveaway checked (checkmark present) -> doing nothing")
                     if (!cropped.isRecycled && cropped !== fullBitmap) cropped.recycle()
-                    // Still honor standalone "enter the giveaway" prompt if visible across upper-middle.
                     scanUpperMiddleForEnterPhrase(fullBitmap, requirePhrase = true)
                     return@addOnSuccessListener
                 }
 
-                // No checkmark -> tap the word "giveaway", then wait and tap "enter".
                 val tapX = cropLeft + box.exactCenterX()
                 val tapY = cropTop + box.exactCenterY()
-                MonitorState.addLog("Giveaway unchecked -> tapping at (${tapX.toInt()},${tapY.toInt()})")
+                MonitorState.addLog("Giveaway unchecked -> tapping at (${tapX.toInt()}, ${tapY.toInt()})")
 
                 cleanupBitmaps(cropped, fullBitmap)
                 performTap(tapX, tapY)
@@ -215,11 +207,6 @@ class GiveawayAccessibilityService : AccessibilityService() {
             }
     }
 
-    /**
-     * Scans across the middle and closer to the top of the screen for "enter the giveaway"
-     * (when requirePhrase=true) or any valid "enter" button (when requirePhrase=false, after
-     * tapping the unchecked Giveaway box). Always skips "how to enter".
-     */
     private fun scanUpperMiddleForEnterPhrase(fullBitmap: Bitmap, requirePhrase: Boolean) {
         val width = fullBitmap.width
         val height = fullBitmap.height
@@ -241,9 +228,9 @@ class GiveawayAccessibilityService : AccessibilityService() {
                     MonitorState.lastGiveawaySeenMs = System.currentTimeMillis()
                     MonitorState.addLog(
                         if (requirePhrase) {
-                            "Found 'enter the giveaway' -> tapping 'enter' at (${tapX.toInt()},${tapY.toInt()})"
+                            "Found 'enter the giveaway' -> tapping 'enter' at (${tapX.toInt()}, ${tapY.toInt()})"
                         } else {
-                            "Tapping 'enter' at (${tapX.toInt()},${tapY.toInt()})"
+                            "Tapping 'enter' at (${tapX.toInt()}, ${tapY.toInt()})"
                         }
                     )
                     performTap(tapX, tapY)
@@ -262,6 +249,7 @@ class GiveawayAccessibilityService : AccessibilityService() {
                 isProcessingFrame = false
             }
     }
+
     private fun captureAndTapEnter() {
         takeScreenshot(
             Display.DEFAULT_DISPLAY,
@@ -409,85 +397,156 @@ class GiveawayAccessibilityService : AccessibilityService() {
         return avgLum < 205.0 && shadedRatio >= 0.45
     }
 
+    /**
+     * Detects a single connected crisp white checkmark (✓) below-left of "Giveaway" inside
+     * the shaded card. Uses 8-connected component analysis so the white gift box icon, digits,
+     * and bright background card glare below the overlay are never merged into a fake V-shape.
+     */
     private fun hasWhiteCheckmarkInBox(bitmap: Bitmap, box: Rect): Boolean {
         val gw = max(1, box.width())
         val gh = max(1, box.height())
 
         val left = (box.left - (gw * 0.18f).toInt()).coerceIn(0, bitmap.width - 1)
         val right = (box.left + (gw * 0.36f).toInt()).coerceIn(left + 1, bitmap.width)
-        val top = (box.bottom + (gh * 0.40f).toInt()).coerceIn(0, bitmap.height - 1)
-        val bottom = (box.bottom + (gh * 2.80f).toInt()).coerceIn(top + 1, bitmap.height)
+        val top = (box.bottom + (gh * 0.35f).toInt()).coerceIn(0, bitmap.height - 1)
+        val bottom = (box.bottom + (gh * 2.15f).toInt()).coerceIn(top + 1, bitmap.height)
 
         val w = right - left
         val h = bottom - top
-        if (w < 8 || h < 8) return false
+        if (w < 10 || h < 8) return false
 
-        var minX = w
-        var maxX = -1
-        var minY = h
-        var maxY = -1
-        var brightTotal = 0
-
+        val totalPixels = w * h
+        val bright = BooleanArray(totalPixels)
         for (y in 0 until h) {
+            val rowOffset = y * w
             for (x in 0 until w) {
                 val p = bitmap.getPixel(left + x, top + y)
                 val lum = 0.299 * Color.red(p) + 0.587 * Color.green(p) + 0.114 * Color.blue(p)
-                if (lum >= 185.0) {
-                    brightTotal++
-                    if (x < minX) minX = x
-                    if (x > maxX) maxX = x
-                    if (y < minY) minY = y
-                    if (y > maxY) maxY = y
+                bright[rowOffset + x] = lum >= 185.0
+            }
+        }
+
+        val visited = BooleanArray(totalPixels)
+        val queue = IntArray(totalPixels)
+        val compPixels = IntArray(totalPixels)
+
+        for (y0 in 0 until h) {
+            for (x0 in 0 until w) {
+                val startIdx = y0 * w + x0
+                if (!bright[startIdx] || visited[startIdx]) continue
+
+                var head = 0
+                var tail = 0
+                queue[tail++] = startIdx
+                visited[startIdx] = true
+
+                var minX = x0
+                var maxX = x0
+                var minY = y0
+                var maxY = y0
+
+                while (head < tail) {
+                    val idx = queue[head++]
+                    compPixels[head - 1] = idx
+                    val cy = idx / w
+                    val cx = idx % w
+
+                    if (cx < minX) minX = cx
+                    if (cx > maxX) maxX = cx
+                    if (cy < minY) minY = cy
+                    if (cy > maxY) maxY = cy
+
+                    for (dy in -1..1) {
+                        val ny = cy + dy
+                        if (ny < 0 || ny >= h) continue
+                        val nRow = ny * w
+                        for (dx in -1..1) {
+                            if (dy == 0 && dx == 0) continue
+                            val nx = cx + dx
+                            if (nx < 0 || nx >= w) continue
+                            val nIdx = nRow + nx
+                            if (bright[nIdx] && !visited[nIdx]) {
+                                visited[nIdx] = true
+                                queue[tail++] = nIdx
+                            }
+                        }
+                    }
+                }
+
+                val count = tail
+                if (count < 18) continue
+
+                val cw = maxX - minX + 1
+                val ch = maxY - minY + 1
+                if (cw < 10 || ch < 8) continue
+
+                val aspect = cw.toFloat() / ch.toFloat()
+                if (aspect < 0.85f || aspect > 2.1f) continue
+
+                val density = count.toFloat() / (cw * ch).toFloat()
+                if (density < 0.08f || density > 0.38f) continue
+
+                var topLeft = 0
+                var topRight = 0
+                var botLeft = 0
+                var botRight = 0
+                var vertexFound = false
+
+                var topRowXSum = 0f
+                var topRowCount = 0
+                var botMinX = 1f
+                var botMaxX = 0f
+                var botRowCount = 0
+
+                val denomX = max(1, cw - 1).toFloat()
+                val denomY = max(1, ch - 1).toFloat()
+
+                for (i in 0 until count) {
+                    val idx = compPixels[i]
+                    val py = idx / w
+                    val px = idx % w
+
+                    val nx = (px - minX).toFloat() / denomX
+                    val ny = (py - minY).toFloat() / denomY
+
+                    if (nx < 0.45f && ny < 0.35f) topLeft++
+                    if (nx > 0.65f && ny < 0.35f) topRight++
+                    if (nx < 0.45f && ny > 0.55f) botLeft++
+                    if (nx > 0.65f && ny > 0.65f) botRight++
+                    if (nx in 0.18f..0.55f && ny >= 0.78f) vertexFound = true
+
+                    if (ny <= 0.30f) {
+                        topRowXSum += nx
+                        topRowCount++
+                    }
+                    if (ny >= 0.85f) {
+                        if (nx < botMinX) botMinX = nx
+                        if (nx > botMaxX) botMaxX = nx
+                        botRowCount++
+                    }
+                }
+
+                val topLeftRatio = topLeft.toFloat() / count
+                val topRightRatio = topRight.toFloat() / count
+                val botLeftRatio = botLeft.toFloat() / count
+                val botRightRatio = botRight.toFloat() / count
+
+                val topMeanX = if (topRowCount > 0) topRowXSum / topRowCount else 0f
+                val botSpan = if (botRowCount > 0) (botMaxX - botMinX) else 1f
+
+                if (vertexFound &&
+                    topLeftRatio <= 0.10f &&
+                    botRightRatio <= 0.10f &&
+                    topRightRatio >= 0.12f &&
+                    botLeftRatio >= 0.18f &&
+                    topMeanX >= 0.68f &&
+                    botSpan <= 0.45f
+                ) {
+                    return true
                 }
             }
         }
-
-        if (brightTotal < 18 || maxX <= minX || maxY <= minY) return false
-
-        val cw = (maxX - minX + 1)
-        val ch = (maxY - minY + 1)
-        val area = cw * ch
-        if (cw < 8 || ch < 8 || area <= 0) return false
-
-        val aspect = cw.toFloat() / ch.toFloat()
-        if (aspect < 0.75f || aspect > 2.1f) return false
-
-        val density = brightTotal.toFloat() / area.toFloat()
-        if (density < 0.05f || density > 0.42f) return false
-
-        var topLeft = 0
-        var topRight = 0
-        var botLeft = 0
-        var botRight = 0
-        var vertexFound = false
-
-        for (y in minY..maxY) {
-            for (x in minX..maxX) {
-                val p = bitmap.getPixel(left + x, top + y)
-                val lum = 0.299 * Color.red(p) + 0.587 * Color.green(p) + 0.114 * Color.blue(p)
-                if (lum < 185.0) continue
-
-                val nx = (x - minX).toFloat() / max(1, cw - 1).toFloat()
-                val ny = (y - minY).toFloat() / max(1, ch - 1).toFloat()
-
-                if (nx < 0.45f && ny < 0.35f) topLeft++
-                if (nx > 0.65f && ny < 0.35f) topRight++
-                if (nx < 0.45f && ny > 0.55f) botLeft++
-                if (nx > 0.65f && ny > 0.65f) botRight++
-                if (nx in 0.20f..0.55f && ny >= 0.78f) vertexFound = true
-            }
-        }
-
-        val topLeftRatio = topLeft.toFloat() / brightTotal
-        val topRightRatio = topRight.toFloat() / brightTotal
-        val botLeftRatio = botLeft.toFloat() / brightTotal
-        val botRightRatio = botRight.toFloat() / brightTotal
-
-        return vertexFound &&
-            topLeftRatio <= 0.12f &&
-            botRightRatio <= 0.15f &&
-            topRightRatio >= 0.12f &&
-            botLeftRatio >= 0.18f
+        return false
     }
 
     private fun hasGreenCheckmarkNextToBox(bitmap: Bitmap, box: Rect): Boolean {
